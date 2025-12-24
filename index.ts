@@ -63,6 +63,7 @@ const STROKE_PALETTE: (RGBA | null)[] = [
   RGBA.fromInts(100, 255, 100, 255), // green
   RGBA.fromInts(100, 100, 255, 255), // blue
   RGBA.fromInts(255, 255, 100, 255), // yellow
+  RGBA.fromInts(215, 119, 87, 255),  // #D77757
 ]
 
 // Color palette for fills (muted/darker versions for backgrounds)
@@ -74,6 +75,7 @@ const FILL_PALETTE: (RGBA | null)[] = [
   RGBA.fromInts(30, 80, 30, 255),    // muted green
   RGBA.fromInts(30, 30, 80, 255),    // muted blue
   RGBA.fromInts(80, 80, 30, 255),    // muted yellow
+  RGBA.fromInts(86, 48, 35, 255),    // muted #D77757
 ]
 
 type Tool = "move" | "text" | "rectangle" | "line"
@@ -260,6 +262,9 @@ class CanvasApp {
   private readonly selectedBgColor = RGBA.fromInts(25, 40, 80, 255)  // muted blue tint
   private readonly handleColor = RGBA.fromInts(50, 80, 160, 255)  // slightly brighter blue for handles
   private readonly textBoxBorderColor = RGBA.fromInts(100, 150, 255, 255)
+  private readonly gridColor = RGBA.fromInts(40, 40, 40, 255)
+
+  private showGrid = false
 
   private readonly TOOLBAR_HEIGHT = 1
 
@@ -1620,6 +1625,18 @@ class CanvasApp {
       }
     }
 
+    // Render grid if enabled
+    if (this.showGrid) {
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          // Show dots at intersections (every 4 cells)
+          if (x % 4 === 0 && y % 2 === 0) {
+            buffer.setCell(x, y, "·", this.gridColor, this.bgColor, 0)
+          }
+        }
+      }
+    }
+
     // Collect all objects with their zIndex for proper layering
     type RenderItem = 
       | { type: "text"; obj: TextBox }
@@ -1716,7 +1733,7 @@ class CanvasApp {
     const promptHeight = 5
     const startX = Math.floor((this.gridWidth - promptWidth) / 2)
     const startY = Math.floor((this.gridHeight - promptHeight) / 2)
-    
+
     const borderColor = RGBA.fromInts(100, 150, 255, 255)
     const bgColor = RGBA.fromInts(20, 20, 30, 255)
     const textColor = RGBA.fromInts(255, 255, 255, 255)
@@ -2451,6 +2468,11 @@ class CanvasApp {
         }
         if (key.sequence === "l" || key.sequence === "L") {
           this.setTool("line")
+          return
+        }
+        if (key.sequence === "g" || key.sequence === "G") {
+          this.showGrid = !this.showGrid
+          this.renderer.requestRender()
           return
         }
       }
