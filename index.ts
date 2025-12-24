@@ -17,8 +17,11 @@ type EntityColor = RGBA | null
 interface TextChar {
   char: string
   bold: boolean
+  italic: boolean
   color: EntityColor  // text color (stroke)
 }
+
+type TextAlignment = 'start' | 'center' | 'end'
 
 interface TextBox {
   id: number
@@ -28,6 +31,7 @@ interface TextBox {
   zIndex: number
   strokeColor: EntityColor
   fillColor: EntityColor
+  alignment: TextAlignment
 }
 
 interface Rectangle {
@@ -125,6 +129,7 @@ interface SerializedColor {
 interface SerializedTextChar {
   char: string
   bold: boolean
+  italic: boolean
   color: SerializedColor | null
 }
 
@@ -136,6 +141,7 @@ interface SerializedTextBox {
   zIndex: number
   strokeColor: SerializedColor | null
   fillColor: SerializedColor | null
+  alignment: TextAlignment
 }
 
 interface SerializedRectangle {
@@ -165,6 +171,7 @@ interface SerializedLine {
 class CanvasApp {
   private renderer: CliRenderer
   private boldMode = false
+  private italicMode = false
   private canvas: BoxRenderable
   private currentFilePath: string | null = null
   private saveStatusMessage: string | null = null
@@ -441,11 +448,13 @@ class CanvasApp {
       chars: box.chars.map(c => ({
         char: c.char,
         bold: c.bold,
+        italic: c.italic,
         color: this.serializeColor(c.color),
       })),
       zIndex: box.zIndex,
       strokeColor: this.serializeColor(box.strokeColor),
       fillColor: this.serializeColor(box.fillColor),
+      alignment: box.alignment,
     }
   }
 
@@ -457,11 +466,13 @@ class CanvasApp {
       chars: box.chars.map(c => ({
         char: c.char,
         bold: c.bold,
+        italic: c.italic ?? false,
         color: this.deserializeColor(c.color),
       })),
       zIndex: box.zIndex,
       strokeColor: this.deserializeColor(box.strokeColor),
       fillColor: this.deserializeColor(box.fillColor),
+      alignment: box.alignment ?? 'start',
     }
   }
 
@@ -746,6 +757,11 @@ class CanvasApp {
       if (colorPickerResult) {
         return
       }
+
+      // Check for text formatting toolbar clicks
+      if (this.handleTextToolbarClick(event.x, event.y)) {
+        return
+      }
     }
 
     // Handle hover for all tools
@@ -1005,6 +1021,7 @@ class CanvasApp {
             zIndex: this.nextZIndex++,
             strokeColor: this.currentStrokeColor,
             fillColor: null,  // Text always starts with transparent fill
+            alignment: 'start',
           }
           this.textBoxes.push(newBox)
           this.activeTextBoxId = newBox.id
@@ -1038,11 +1055,28 @@ class CanvasApp {
     const oldHoveredRect = this.hoveredRectId
     const oldHoveredLine = this.hoveredLineId
 
+    // Keep text box hovered if mouse is over its formatting toolbar
+    if (this.textToolbarBounds && this.toolbarTargetBoxId !== null) {
+      const tb = this.textToolbarBounds
+      if (x >= tb.x1 && x <= tb.x2 && y >= tb.y1 && y <= tb.y2) {
+        // Mouse is on toolbar, keep the target box hovered
+        if (this.hoveredTextBoxId !== this.toolbarTargetBoxId) {
+          this.hoveredTextBoxId = this.toolbarTargetBoxId
+          this.hoveredRectId = null
+          this.hoveredLineId = null
+          this.renderer.requestRender()
+        }
+        return
+      }
+    }
+
     // Only show hover highlighting when move tool is active
     if (this.currentTool !== "move") {
       this.hoveredTextBoxId = null
       this.hoveredRectId = null
       this.hoveredLineId = null
+      this.textToolbarBounds = null
+      this.toolbarTargetBoxId = null
     } else {
       // If hovering over a selected rectangle's resize handle (single selection only), 
       // keep that rect as hovered but don't show hover on other objects
@@ -1088,6 +1122,12 @@ class CanvasApp {
       this.hoveredTextBoxId = highestType === "text" ? textBox!.id : null
       this.hoveredRectId = highestType === "rect" ? rect!.id : null
       this.hoveredLineId = highestType === "line" ? line!.id : null
+
+      // Clear toolbar if hovering a different text box or nothing
+      if (this.hoveredTextBoxId !== this.toolbarTargetBoxId) {
+        this.textToolbarBounds = null
+        this.toolbarTargetBoxId = null
+      }
     }
 
     // Only re-render if hover state changed
@@ -1699,10 +1739,7 @@ class CanvasApp {
       }
     }
 
-    // Draw color picker (in bottom right, above toolbar)
-    this.renderColorPicker(buffer)
-
-    // Draw toolbar
+    // Draw unified toolbar (tools, text formatting, colors, undo/redo)
     this.renderToolbar(buffer)
 
     // Draw save prompt modal if active
@@ -1827,13 +1864,43 @@ class CanvasApp {
           // Use per-character color if set, otherwise fall back to box strokeColor, then default
           const charColor = charInfo.color ?? box.strokeColor ?? this.textColor
           const fg = charColor
-          const attrs = charInfo.bold ? TextAttributes.BOLD : 0
+          let attrs = 0
+          if (charInfo.bold) attrs |= TextAttributes.BOLD
+          if (charInfo.italic) attrs |= TextAttributes.ITALIC
           buffer.setCell(x, box.y, charInfo.char, fg, bg, attrs)
         } else if (isHovered || isSelected) {
           buffer.setCell(x, box.y, " ", this.textColor, bg, 0)
         }
       }
     }
+  }
+
+  // Toolbar button positions for click detection
+  private textToolbarButtons: { x: number; y: number; width: number; action: string }[] = []
+  private textToolbarBounds: { x1: number; y1: number; x2: number; y2: number } | null = null
+  private toolbarTargetBoxId: number | null = null
+
+  private getTargetTextBox(): TextBox | null {
+    // Priority: active > hovered > first selected
+    if (this.activeTextBoxId !== null) {
+      return this.textBoxes.find(b => b.id === this.activeTextBoxId) ?? null
+    }
+    if (this.hoveredTextBoxId !== null) {
+      return this.textBoxes.find(b => b.id === this.hoveredTextBoxId) ?? null
+    }
+    if (this.selectedTextBoxIds.size > 0) {
+      const firstId = this.selectedTextBoxIds.values().next().value
+      return this.textBoxes.find(b => b.id === firstId) ?? null
+    }
+    return null
+  }
+
+  private hasAnyBoldInBox(box: TextBox): boolean {
+    return box.chars.some(c => c.bold)
+  }
+
+  private hasAnyItalicInBox(box: TextBox): boolean {
+    return box.chars.some(c => c.italic)
   }
 
   private renderTextBoxBorder(buffer: OptimizedBuffer, box: TextBox, borderColor: RGBA): void {
@@ -2212,6 +2279,53 @@ class CanvasApp {
     // Lines don't use fill color
   }
 
+  // Handle clicks on the text formatting toolbar
+  private handleTextToolbarClick(x: number, y: number): boolean {
+    if (this.textToolbarButtons.length === 0) {
+      return false
+    }
+
+    const targetBox = this.getTargetTextBox()
+    if (!targetBox) return false
+
+    for (const btn of this.textToolbarButtons) {
+      if (y === btn.y && x >= btn.x && x < btn.x + btn.width) {
+        this.saveSnapshot()
+
+        switch (btn.action) {
+          case 'bold':
+            // Toggle bold for all chars in the box
+            const allBold = targetBox.chars.every(c => c.bold)
+            for (const char of targetBox.chars) {
+              char.bold = !allBold
+            }
+            break
+          case 'italic':
+            // Toggle italic for all chars in the box
+            const allItalic = targetBox.chars.every(c => c.italic)
+            for (const char of targetBox.chars) {
+              char.italic = !allItalic
+            }
+            break
+          case 'align-start':
+            targetBox.alignment = 'start'
+            break
+          case 'align-center':
+            targetBox.alignment = 'center'
+            break
+          case 'align-end':
+            targetBox.alignment = 'end'
+            break
+        }
+
+        this.renderer.requestRender()
+        return true
+      }
+    }
+
+    return false
+  }
+
   // Returns true if click was handled
   private handleColorPickerClick(x: number, y: number): boolean {
     // Color picker is at bottom right, last row of canvas (just above toolbar)
@@ -2267,146 +2381,134 @@ class CanvasApp {
     return false
   }
 
-  private renderColorPicker(buffer: OptimizedBuffer): void {
-    // Color picker in bottom right, just above toolbar (last row of canvas)
-    // Layout: "Stroke: ■■■■■■  Fill: ■■■■■■"
-    
-    const pickerY = this.gridHeight - 1  // Last row of canvas, right above toolbar
-    const width = buffer.width
-    
-    // Calculate starting X position (right-aligned)
-    // "Stroke: " (8) + 7 colors (7) + "  " (2) + "Fill: " (6) + 7 colors (7) + padding (2) = 32
-    const pickerWidth = 32
-    const startX = width - pickerWidth
-    
-    if (startX < 0 || pickerY < 0) return
-    
-    // Draw background for the color picker area
-    for (let x = startX; x < width; x++) {
-      buffer.setCell(x, pickerY, " ", this.toolbarTextColor, this.toolbarBgColor, 0)
-    }
-    
-    let x = startX
-    
-    const drawText = (text: string, fg: RGBA) => {
-      for (const char of text) {
-        if (x < width) {
-          buffer.setCell(x, pickerY, char, fg, this.toolbarBgColor, 0)
-          x++
-        }
-      }
-    }
-    
-    const drawStrokeSwatch = (colorIndex: number, isSelected: boolean) => {
-      const color = STROKE_PALETTE[colorIndex] ?? null
-      if (x < width) {
-        if (color === null) {
-          const fg = isSelected ? this.toolbarActiveColor : this.toolbarTextColor
-          buffer.setCell(x, pickerY, "∅", fg, this.toolbarBgColor, 0)
-        } else {
-          const char = isSelected ? "█" : "■"
-          buffer.setCell(x, pickerY, char, color, this.toolbarBgColor, 0)
-        }
-        x++
-      }
-    }
-    
-    const drawFillSwatch = (colorIndex: number, isSelected: boolean) => {
-      const color = FILL_PALETTE[colorIndex] ?? null
-      if (x < width) {
-        if (color === null) {
-          const fg = isSelected ? this.toolbarActiveColor : this.toolbarTextColor
-          buffer.setCell(x, pickerY, "∅", fg, this.toolbarBgColor, 0)
-        } else {
-          const char = isSelected ? "█" : "■"
-          buffer.setCell(x, pickerY, char, color, this.toolbarBgColor, 0)
-        }
-        x++
-      }
-    }
-    
-    // Draw stroke section
-    drawText("Stroke: ", this.toolbarTextColor)
-    for (let i = 0; i < STROKE_PALETTE.length; i++) {
-      drawStrokeSwatch(i, i === this.currentStrokeColorIndex)
-    }
-    
-    drawText("  ", this.toolbarTextColor)
-    
-    // Draw fill section
-    drawText("Fill: ", this.toolbarTextColor)
-    for (let i = 0; i < FILL_PALETTE.length; i++) {
-      drawFillSwatch(i, i === this.currentFillColorIndex)
-    }
-  }
-
   private renderToolbar(buffer: OptimizedBuffer): void {
     const toolbarY = buffer.height - 1
     const width = buffer.width
+    const bg = this.toolbarBgColor
+    const dim = this.toolbarTextColor
+    const active = this.toolbarActiveColor
 
-    for (let x = 0; x < width; x++) {
-      buffer.setCell(x, toolbarY, " ", this.toolbarTextColor, this.toolbarBgColor)
+    // Clear toolbar row
+    for (let i = 0; i < width; i++) {
+      buffer.setCell(i, toolbarY, " ", dim, bg)
     }
 
-    let x = 0
-    const drawText = (text: string, fg: RGBA) => {
-      for (const char of text) {
-        if (x < width) {
-          buffer.setCell(x, toolbarY, char, fg, this.toolbarBgColor)
-          x++
-        }
-      }
-    }
+    let x = 1
 
-    drawText(" Tools: ", this.toolbarTextColor)
-
+    // === Tools section ===
     for (const [toolKey, toolInfo] of Object.entries(TOOLS)) {
       const isActive = this.currentTool === toolKey
-      const fg = isActive ? this.toolbarActiveColor : this.toolbarTextColor
-      drawText(`[${toolInfo.key}] ${toolInfo.name}  `, fg)
-    }
-
-    let modeText = ""
-    if (this.activeTextBoxId !== null) {
-      modeText = "| Editing (Esc to finish)"
-    } else if (this.currentTool === "move") {
-      modeText = "| Click to select, drag to move, drag empty space to box-select"
-    } else if (this.currentTool === "text") {
-      modeText = "| Click to add/edit text"
-    } else if (this.isDrawingRect || this.isDrawingLine) {
-      modeText = "| Drawing..."
-    } else if (this.currentTool === "rectangle" || this.currentTool === "line") {
-      modeText = "| Click+drag to draw"
-    }
-    
-    if (this.boldMode) {
-      modeText += " [Bold]"
-    }
-
-    drawText(modeText, this.toolbarTextColor)
-
-    // Show save status message if active
-    if (this.saveStatusMessage && Date.now() < this.saveStatusTimeout) {
-      const statusText = ` | ${this.saveStatusMessage} `
-      const statusStartX = width - statusText.length
-      if (statusStartX > x) {
-        x = statusStartX
-        drawText(statusText, this.toolbarActiveColor)
+      const fg = isActive ? active : dim
+      const text = `${toolInfo.key}:${toolInfo.name} `
+      for (const char of text) {
+        if (x < width) buffer.setCell(x++, toolbarY, char, fg, bg)
       }
-    } else {
-      this.saveStatusMessage = null
-      
-      // Show undo/redo status
-      const undoCount = this.historyStack.length
-      const redoCount = this.redoStack.length
-      const historyText = ` | ^Z Undo:${undoCount} ^U Redo:${redoCount} `
-      const historyStartX = width - historyText.length
-      if (historyStartX > x) {
-        x = historyStartX
-        const historyColor = (undoCount > 0 || redoCount > 0) 
-          ? this.toolbarActiveColor 
-          : this.toolbarTextColor
-        drawText(historyText, historyColor)
+    }
+
+    // === Separator ===
+    if (x < width) buffer.setCell(x++, toolbarY, "│", RGBA.fromInts(60, 60, 70, 255), bg)
+
+    // === Text formatting section ===
+    const targetBox = this.getTargetTextBox()
+    const hasBold = targetBox ? this.hasAnyBoldInBox(targetBox) : false
+    const hasItalic = targetBox ? this.hasAnyItalicInBox(targetBox) : false
+    const alignment = targetBox?.alignment ?? 'start'
+
+    this.textToolbarButtons = []
+    this.toolbarTargetBoxId = targetBox?.id ?? null
+
+    // A-
+    if (x < width) buffer.setCell(x, toolbarY, "A", dim, bg)
+    if (x + 1 < width) buffer.setCell(x + 1, toolbarY, "-", dim, bg)
+    this.textToolbarButtons.push({ x, y: toolbarY, width: 2, action: 'size-down' })
+    x += 3
+
+    // A+
+    if (x < width) buffer.setCell(x, toolbarY, "A", dim, bg)
+    if (x + 1 < width) buffer.setCell(x + 1, toolbarY, "+", dim, bg)
+    this.textToolbarButtons.push({ x, y: toolbarY, width: 2, action: 'size-up' })
+    x += 3
+
+    // B
+    if (x < width) buffer.setCell(x, toolbarY, "B", hasBold ? active : dim, bg, hasBold ? TextAttributes.BOLD : 0)
+    this.textToolbarButtons.push({ x, y: toolbarY, width: 1, action: 'bold' })
+    x += 2
+
+    // I
+    if (x < width) buffer.setCell(x, toolbarY, "I", hasItalic ? active : dim, bg, hasItalic ? TextAttributes.ITALIC : 0)
+    this.textToolbarButtons.push({ x, y: toolbarY, width: 1, action: 'italic' })
+    x += 2
+
+    // <
+    if (x < width) buffer.setCell(x, toolbarY, "<", alignment === 'start' ? active : dim, bg)
+    this.textToolbarButtons.push({ x, y: toolbarY, width: 1, action: 'align-start' })
+    x += 1
+
+    // =
+    if (x < width) buffer.setCell(x, toolbarY, "=", alignment === 'center' ? active : dim, bg)
+    this.textToolbarButtons.push({ x, y: toolbarY, width: 1, action: 'align-center' })
+    x += 1
+
+    // >
+    if (x < width) buffer.setCell(x, toolbarY, ">", alignment === 'end' ? active : dim, bg)
+    this.textToolbarButtons.push({ x, y: toolbarY, width: 1, action: 'align-end' })
+    x += 2
+
+    this.textToolbarBounds = { x1: 0, y1: toolbarY, x2: x, y2: toolbarY }
+
+    // === Separator ===
+    if (x < width) buffer.setCell(x++, toolbarY, "│", RGBA.fromInts(60, 60, 70, 255), bg)
+
+    // === Colors section (right side) ===
+    // Calculate right-aligned position for colors + undo/redo
+    const colorsWidth = 8 + STROKE_PALETTE.length + 2 + 6 + FILL_PALETTE.length  // "Stroke: " + colors + "  " + "Fill: " + colors
+    const undoText = `^Z:${this.historyStack.length} ^U:${this.redoStack.length}`
+    const rightWidth = colorsWidth + 2 + undoText.length + 1
+    const rightStartX = width - rightWidth
+
+    if (rightStartX > x) {
+      x = rightStartX
+
+      // Stroke label + colors
+      for (const char of "Stroke: ") {
+        if (x < width) buffer.setCell(x++, toolbarY, char, dim, bg)
+      }
+      for (let i = 0; i < STROKE_PALETTE.length; i++) {
+        const color = STROKE_PALETTE[i]
+        const isSelected = i === this.currentStrokeColorIndex
+        if (x < width) {
+          if (color === null) {
+            buffer.setCell(x++, toolbarY, "∅", isSelected ? active : dim, bg)
+          } else {
+            buffer.setCell(x++, toolbarY, isSelected ? "█" : "■", color, bg)
+          }
+        }
+      }
+
+      x += 1  // space
+
+      // Fill label + colors
+      for (const char of "Fill: ") {
+        if (x < width) buffer.setCell(x++, toolbarY, char, dim, bg)
+      }
+      for (let i = 0; i < FILL_PALETTE.length; i++) {
+        const color = FILL_PALETTE[i]
+        const isSelected = i === this.currentFillColorIndex
+        if (x < width) {
+          if (color === null) {
+            buffer.setCell(x++, toolbarY, "∅", isSelected ? active : dim, bg)
+          } else {
+            buffer.setCell(x++, toolbarY, isSelected ? "█" : "■", color, bg)
+          }
+        }
+      }
+
+      x += 1  // space
+
+      // Undo/Redo
+      const undoColor = (this.historyStack.length > 0 || this.redoStack.length > 0) ? active : dim
+      for (const char of undoText) {
+        if (x < width) buffer.setCell(x++, toolbarY, char, undoColor, bg)
       }
     }
   }
@@ -2586,7 +2688,7 @@ class CanvasApp {
       const code = key.sequence.charCodeAt(0)
       if (code >= 32 && code <= 126) {
         this.saveSnapshot()
-        const newChar: TextChar = { char: key.sequence, bold: this.boldMode, color: this.currentStrokeColor }
+        const newChar: TextChar = { char: key.sequence, bold: this.boldMode, italic: this.italicMode, color: this.currentStrokeColor }
         box.chars.splice(this.textCursorPos, 0, newChar)
         this.textCursorPos++
         this.renderer.requestRender()
