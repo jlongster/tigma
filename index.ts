@@ -263,8 +263,11 @@ class CanvasApp {
   private readonly handleColor = RGBA.fromInts(50, 80, 160, 255)  // slightly brighter blue for handles
   private readonly textBoxBorderColor = RGBA.fromInts(100, 150, 255, 255)
   private readonly gridColor = RGBA.fromInts(40, 40, 40, 255)
+  private readonly alignColor = RGBA.fromInts(255, 100, 255, 255)  // magenta for alignment guides
 
   private showGrid = false
+  private alignmentGuides: { type: 'h' | 'v', pos: number }[] = []
+  private readonly SNAP_THRESHOLD = 2
 
   private readonly TOOLBAR_HEIGHT = 1
 
@@ -329,6 +332,36 @@ class CanvasApp {
   // ==================== Resize ====================
 
   private handleResize(width: number, height: number): void {
+    const oldWidth = this.gridWidth
+    const oldHeight = this.gridHeight
+
+    if (oldWidth > 0 && oldHeight > 0) {
+      const scaleX = width / oldWidth
+      const scaleY = height / oldHeight
+
+      // Scale all text boxes
+      for (const box of this.textBoxes) {
+        box.x = Math.round(box.x * scaleX)
+        box.y = Math.round(box.y * scaleY)
+      }
+
+      // Scale all rectangles
+      for (const rect of this.rectangles) {
+        rect.x1 = Math.round(rect.x1 * scaleX)
+        rect.y1 = Math.round(rect.y1 * scaleY)
+        rect.x2 = Math.round(rect.x2 * scaleX)
+        rect.y2 = Math.round(rect.y2 * scaleY)
+      }
+
+      // Scale all lines
+      for (const line of this.lines) {
+        line.x1 = Math.round(line.x1 * scaleX)
+        line.y1 = Math.round(line.y1 * scaleY)
+        line.x2 = Math.round(line.x2 * scaleX)
+        line.y2 = Math.round(line.y2 * scaleY)
+      }
+    }
+
     this.gridWidth = width
     this.gridHeight = height
   }
@@ -773,12 +806,13 @@ class CanvasApp {
       }
       
       if (this.isDraggingSelection) {
-        // Move all selected items
+        // Move all selected items with alignment snapping
         const dx = event.x - this.dragStartX
         const dy = event.y - this.dragStartY
-        this.moveSelection(dx, dy)
-        this.dragStartX = event.x
-        this.dragStartY = event.y
+        const snap = this.detectAlignmentsAndSnap(dx, dy)
+        this.moveSelection(dx + snap.snapX, dy + snap.snapY)
+        this.dragStartX = event.x + snap.snapX
+        this.dragStartY = event.y + snap.snapY
       } else if (this.isResizingRect) {
         // Find the single selected rect for resizing
         const rectId = this.selectedRectIds.values().next().value
@@ -833,6 +867,7 @@ class CanvasApp {
       this.hasDragged = false
       this.isSelecting = false
       this.isSelectionPending = false
+      this.alignmentGuides = []
 
       return
     }
@@ -1183,6 +1218,149 @@ class CanvasApp {
       x2: Math.max(rect.x1, rect.x2),
       y2: Math.max(rect.y1, rect.y2),
     }
+  }
+
+  private getSelectionBounds(): { x1: number; y1: number; x2: number; y2: number; cx: number; cy: number } | null {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+    let hasSelection = false
+
+    for (const id of this.selectedTextBoxIds) {
+      const box = this.textBoxes.find(b => b.id === id)
+      if (box) {
+        hasSelection = true
+        const width = Math.max(1, box.chars.length)
+        minX = Math.min(minX, box.x)
+        minY = Math.min(minY, box.y)
+        maxX = Math.max(maxX, box.x + width - 1)
+        maxY = Math.max(maxY, box.y)
+      }
+    }
+
+    for (const id of this.selectedRectIds) {
+      const rect = this.rectangles.find(r => r.id === id)
+      if (rect) {
+        hasSelection = true
+        const { x1, y1, x2, y2 } = this.normalizeRect(rect)
+        minX = Math.min(minX, x1)
+        minY = Math.min(minY, y1)
+        maxX = Math.max(maxX, x2)
+        maxY = Math.max(maxY, y2)
+      }
+    }
+
+    for (const id of this.selectedLineIds) {
+      const line = this.lines.find(l => l.id === id)
+      if (line) {
+        hasSelection = true
+        minX = Math.min(minX, Math.min(line.x1, line.x2))
+        minY = Math.min(minY, Math.min(line.y1, line.y2))
+        maxX = Math.max(maxX, Math.max(line.x1, line.x2))
+        maxY = Math.max(maxY, Math.max(line.y1, line.y2))
+      }
+    }
+
+    if (!hasSelection) return null
+
+    return {
+      x1: minX, y1: minY, x2: maxX, y2: maxY,
+      cx: Math.floor((minX + maxX) / 2),
+      cy: Math.floor((minY + maxY) / 2)
+    }
+  }
+
+  private getObjectBounds(type: 'text' | 'rect' | 'line', id: number): { x1: number; y1: number; x2: number; y2: number; cx: number; cy: number } | null {
+    if (type === 'text') {
+      const box = this.textBoxes.find(b => b.id === id)
+      if (!box) return null
+      const width = Math.max(1, box.chars.length)
+      return { x1: box.x, y1: box.y, x2: box.x + width - 1, y2: box.y, cx: Math.floor(box.x + width / 2), cy: box.y }
+    }
+    if (type === 'rect') {
+      const rect = this.rectangles.find(r => r.id === id)
+      if (!rect) return null
+      const { x1, y1, x2, y2 } = this.normalizeRect(rect)
+      return { x1, y1, x2, y2, cx: Math.floor((x1 + x2) / 2), cy: Math.floor((y1 + y2) / 2) }
+    }
+    if (type === 'line') {
+      const line = this.lines.find(l => l.id === id)
+      if (!line) return null
+      const x1 = Math.min(line.x1, line.x2), y1 = Math.min(line.y1, line.y2)
+      const x2 = Math.max(line.x1, line.x2), y2 = Math.max(line.y1, line.y2)
+      return { x1, y1, x2, y2, cx: Math.floor((x1 + x2) / 2), cy: Math.floor((y1 + y2) / 2) }
+    }
+    return null
+  }
+
+  private detectAlignmentsAndSnap(dx: number, dy: number): { snapX: number; snapY: number } {
+    this.alignmentGuides = []
+    const bounds = this.getSelectionBounds()
+    if (!bounds) return { snapX: 0, snapY: 0 }
+
+    // Apply pending movement to get new position
+    const newCx = bounds.cx + dx
+    const newCy = bounds.cy + dy
+    const newX1 = bounds.x1 + dx
+    const newY1 = bounds.y1 + dy
+    const newX2 = bounds.x2 + dx
+    const newY2 = bounds.y2 + dy
+
+    let snapX = 0, snapY = 0
+    const threshold = this.SNAP_THRESHOLD
+
+    // Check canvas center
+    const canvasCx = Math.floor(this.gridWidth / 2)
+    const canvasCy = Math.floor(this.gridHeight / 2)
+
+    if (Math.abs(newCx - canvasCx) <= threshold) {
+      snapX = canvasCx - newCx
+      this.alignmentGuides.push({ type: 'v', pos: canvasCx })
+    }
+    if (Math.abs(newCy - canvasCy) <= threshold) {
+      snapY = canvasCy - newCy
+      this.alignmentGuides.push({ type: 'h', pos: canvasCy })
+    }
+
+    // Check against other objects
+    const allObjects: { type: 'text' | 'rect' | 'line', id: number }[] = [
+      ...this.textBoxes.filter(b => !this.selectedTextBoxIds.has(b.id)).map(b => ({ type: 'text' as const, id: b.id })),
+      ...this.rectangles.filter(r => !this.selectedRectIds.has(r.id)).map(r => ({ type: 'rect' as const, id: r.id })),
+      ...this.lines.filter(l => !this.selectedLineIds.has(l.id)).map(l => ({ type: 'line' as const, id: l.id })),
+    ]
+
+    for (const obj of allObjects) {
+      const other = this.getObjectBounds(obj.type, obj.id)
+      if (!other) continue
+
+      // Center-to-center alignment
+      if (snapX === 0 && Math.abs(newCx - other.cx) <= threshold) {
+        snapX = other.cx - newCx
+        this.alignmentGuides.push({ type: 'v', pos: other.cx })
+      }
+      if (snapY === 0 && Math.abs(newCy - other.cy) <= threshold) {
+        snapY = other.cy - newCy
+        this.alignmentGuides.push({ type: 'h', pos: other.cy })
+      }
+
+      // Edge alignment (left-to-left, right-to-right, top-to-top, bottom-to-bottom)
+      if (snapX === 0 && Math.abs(newX1 - other.x1) <= threshold) {
+        snapX = other.x1 - newX1
+        this.alignmentGuides.push({ type: 'v', pos: other.x1 })
+      }
+      if (snapX === 0 && Math.abs(newX2 - other.x2) <= threshold) {
+        snapX = other.x2 - newX2
+        this.alignmentGuides.push({ type: 'v', pos: other.x2 })
+      }
+      if (snapY === 0 && Math.abs(newY1 - other.y1) <= threshold) {
+        snapY = other.y1 - newY1
+        this.alignmentGuides.push({ type: 'h', pos: other.y1 })
+      }
+      if (snapY === 0 && Math.abs(newY2 - other.y2) <= threshold) {
+        snapY = other.y2 - newY2
+        this.alignmentGuides.push({ type: 'h', pos: other.y2 })
+      }
+    }
+
+    return { snapX, snapY }
   }
 
   private getResizeHandleAt(rectId: number, x: number, y: number): ResizeHandle {
@@ -1716,6 +1894,11 @@ class CanvasApp {
       }
     }
 
+    // Draw alignment guides (while dragging)
+    if (this.alignmentGuides.length > 0) {
+      this.renderAlignmentGuides(buffer)
+    }
+
     // Draw color picker (in bottom right, above toolbar)
     this.renderColorPicker(buffer)
 
@@ -2037,6 +2220,33 @@ class CanvasApp {
         if (char) {
           const currentBg = this.readBufferBg(buffer, x, y)
           buffer.setCell(x, y, char, fg, currentBg, 0)
+        }
+      }
+    }
+  }
+
+  private renderAlignmentGuides(buffer: OptimizedBuffer): void {
+    const height = Math.min(this.gridHeight, buffer.height - this.TOOLBAR_HEIGHT)
+    const width = Math.min(this.gridWidth, buffer.width)
+
+    for (const guide of this.alignmentGuides) {
+      if (guide.type === 'v') {
+        // Vertical line
+        const x = guide.pos
+        if (x >= 0 && x < width) {
+          for (let y = 0; y < height; y++) {
+            const currentBg = this.readBufferBg(buffer, x, y)
+            buffer.setCell(x, y, "│", this.alignColor, currentBg, 0)
+          }
+        }
+      } else {
+        // Horizontal line
+        const y = guide.pos
+        if (y >= 0 && y < height) {
+          for (let x = 0; x < width; x++) {
+            const currentBg = this.readBufferBg(buffer, x, y)
+            buffer.setCell(x, y, "─", this.alignColor, currentBg, 0)
+          }
         }
       }
     }
